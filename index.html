@@ -347,7 +347,9 @@
   function twAddress(a) {
     a = a || {};
     const city = a.city || a.county || a.state || '';
-    const dist = a.city_district || a.suburb || a.town || a.district || a.village || '';
+    // OSM puts 區/鄉/鎮 in different keys by city (Taipei: suburb, elsewhere: town; suburb may be a 里)
+    const dist = ['city_district', 'town', 'suburb', 'district', 'village'].map(k => a[k])
+      .find(v => v && /[區鄉鎮市]$/.test(v) && v !== city) || '';
     const road = a.road || a.pedestrian || a.footway || '';
     const no = a.house_number ? a.house_number.replace(/號$/, '') + '號' : '';
     return road ? [city, dist !== city ? dist : '', road, no].join('').trim() : '';
