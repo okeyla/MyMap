@@ -57,6 +57,8 @@
   .pin span { transform: rotate(45deg); font-size: 16px; }
   .me-dot { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--accent); }
   .leaflet-popup-content { margin: 10px 12px; }
+  .leaflet-control-layers input { width: auto; }
+  .leaflet-control-layers-base label { font-size: 14px; padding: 2px 0; }
 
   /* drawer / modal */
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 2000; padding: 12px; }
@@ -437,9 +439,28 @@
   // ---------- map ----------
   // zoomSnap 0.25 so "3 km around me" / a county fills the map snugly instead of jumping a whole zoom level
   const map = L.map('map', { zoomControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView([23.7, 120.95], 8);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
-  }).addTo(map);
+  // basemap styles (all free, no API key); the choice is remembered on this device
+  const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  // 國土測繪中心 (NLSC) electronic maps: Chinese labels, free with attribution
+  const NLSC = (layer) => L.tileLayer(`https://wmts.nlsc.gov.tw/wmts/${layer}/default/GoogleMapsCompatible/{z}/{y}/{x}`, {
+    maxZoom: 19, attribution: '&copy; <a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>' });
+  const ESRI = (svc, opts = {}) => L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/${svc}/MapServer/tile/{z}/{y}/{x}`, {
+    maxZoom: 19, attribution: 'Tiles &copy; Esri', ...opts });
+  const BASEMAPS = {
+    '⚪ 簡潔灰階': NLSC('EMAP01'),
+    '🧭 臺灣電子地圖': NLSC('EMAP'),
+    '🗺️ OpenStreetMap': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }),
+    '🎨 彩色街道': ESRI('World_Street_Map'),
+    '⚫ 深色': L.layerGroup([
+      ESRI('Canvas/World_Dark_Gray_Base', { maxNativeZoom: 16 }),
+      ESRI('Canvas/World_Dark_Gray_Reference', { maxNativeZoom: 16 }),
+    ]),
+    '🛰️ 衛星': ESRI('World_Imagery'),
+  };
+  const BASEMAP_KEY = 'myFoodMap.basemap';
+  (BASEMAPS[localStorage.getItem(BASEMAP_KEY)] || BASEMAPS['⚪ 簡潔灰階']).addTo(map);
+  L.control.layers(BASEMAPS, null, { position: 'topright' }).addTo(map);
+  map.on('baselayerchange', e => localStorage.setItem(BASEMAP_KEY, e.name));
   const layer = L.layerGroup().addTo(map);
   const markers = {};
   let meMarker = null;
