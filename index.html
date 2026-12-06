@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>我的吃喝玩樂地圖</title>
+<link rel="preconnect" href="https://server.arcgisonline.com" crossorigin>
+<link rel="dns-prefetch" href="https://server.arcgisonline.com">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -426,13 +428,16 @@
     return (await r.json()).map(x => ({ lat: +x.lat, lng: +x.lon, label: x.display_name }));
   }
 
-  function getPos() {
+  // precise=false: quick fix from Wi-Fi/cell or a position the phone got in the last 5 min (usually < 1 s)
+  // precise=true : real GPS, slower (several seconds, longer indoors)
+  function getPos(precise = true) {
     return new Promise((res, rej) => {
       if (!navigator.geolocation) return rej(new Error('此瀏覽器不支援定位'));
       navigator.geolocation.getCurrentPosition(
-        p => res({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        e => rej(new Error('無法取得位置：' + (e.code === 1 ? '請允許定位權限' : e.message))),
-        { enableHighAccuracy: true, timeout: 15000 });
+        p => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+        e => rej(Object.assign(new Error('無法取得位置：' + (e.code === 1 ? '請允許定位權限' : e.message)), { code: e.code })),
+        precise ? { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
+                : { enableHighAccuracy: false, timeout: 6000, maximumAge: 300000 });
     });
   }
 
@@ -445,17 +450,18 @@
   const NLSC = (layer) => L.tileLayer(`https://wmts.nlsc.gov.tw/wmts/${layer}/default/GoogleMapsCompatible/{z}/{y}/{x}`, {
     maxZoom: 19, attribution: '&copy; <a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>' });
   const ESRI = (svc, opts = {}) => L.tileLayer(`https://server.arcgisonline.com/ArcGIS/rest/services/${svc}/MapServer/tile/{z}/{y}/{x}`, {
-    maxZoom: 19, attribution: 'Tiles &copy; Esri', ...opts });
+    maxZoom: 19, keepBuffer: 4, attribution: 'Tiles &copy; Esri', ...opts });
+  // Esri "Canvas" maps only have tiles up to zoom 16; beyond that Leaflet enlarges the zoom-16 tiles
+  const ESRI_CANVAS = (base, ref) => L.layerGroup([
+    ESRI(`Canvas/${base}`, { maxNativeZoom: 16 }), ESRI(`Canvas/${ref}`, { maxNativeZoom: 16 })]);
+  // ordered fastest first (measured on github.io: Esri ~0.4–1.1 s per tile, OSM ~1.2 s, 國土測繪中心 1.6–9 s)
   const BASEMAPS = {
-    '⚪ 簡潔灰階': NLSC('EMAP01'),
-    '🧭 臺灣電子地圖': NLSC('EMAP'),
-    '🗺️ OpenStreetMap': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }),
+    '⚪ 簡潔灰階': ESRI_CANVAS('World_Light_Gray_Base', 'World_Light_Gray_Reference'),
     '🎨 彩色街道': ESRI('World_Street_Map'),
-    '⚫ 深色': L.layerGroup([
-      ESRI('Canvas/World_Dark_Gray_Base', { maxNativeZoom: 16 }),
-      ESRI('Canvas/World_Dark_Gray_Reference', { maxNativeZoom: 16 }),
-    ]),
+    '🗺️ OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, keepBuffer: 4, attribution: OSM_ATTR }),
+    '⚫ 深色': ESRI_CANVAS('World_Dark_Gray_Base', 'World_Dark_Gray_Reference'),
     '🛰️ 衛星': ESRI('World_Imagery'),
+    '🧭 臺灣電子地圖（較慢）': NLSC('EMAP'),
   };
   const BASEMAP_KEY = 'myFoodMap.basemap';
   (BASEMAPS[localStorage.getItem(BASEMAP_KEY)] || BASEMAPS['⚪ 簡潔灰階']).addTo(map);
@@ -569,17 +575,26 @@
   const fitBox = b => map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [10, 10] });
 
   let lastPos = null;
+  const POS_KEY = 'myFoodMap.lastPos';
+  let savedShown = false;
+  const fitNear = pos => map.fitBounds(L.latLng(pos.lat, pos.lng).toBounds(NEAR_KM * 2000)); // 3 km each way fills the map
+  function usePos(pos, refit) {
+    const moved = !lastPos || km(lastPos, pos) > 0.3;
+    lastPos = pos; showMe(pos);
+    localStorage.setItem(POS_KEY, JSON.stringify({ lat: pos.lat, lng: pos.lng }));
+    if (refit && moved && $('#region').value === 'near') fitNear(pos); else renderList();
+    notifyNearby();
+  }
+  // Fast path: quick position first, then refine with GPS in the background.
   async function goNear(quiet) {
     $('#region').value = 'near';
-    try {
-      const pos = await getPos();
-      lastPos = pos; showMe(pos);
-      map.fitBounds(L.latLng(pos.lat, pos.lng).toBounds(NEAR_KM * 2000)); // 3 km each way fills the map
-      notifyNearby();
-      return true;
-    } catch (e) {
+    let ok = false;
+    try { usePos(await getPos(false), true); ok = true; } catch (e) { if (e.code === 1) return fail(e); }
+    try { usePos(await getPos(true), true); ok = true; } catch (e) { if (!ok) return fail(e); }
+    return true;
+    function fail(e) {
       if (!quiet) toast(e.message + '。改顯示全台灣。');
-      $('#region').value = 'tw'; fitBox(TAIWAN);
+      if (!lastPos && !savedShown) { $('#region').value = 'tw'; fitBox(TAIWAN); }
       return false;
     }
   }
@@ -892,7 +907,13 @@
 
   // ---------- start: current location, 3 km around it fills the map ----------
   render();
-  goNear(true).then(ok => { if (!ok) toast('無法取得目前位置，先顯示全台灣。允許定位後按「📍 我的位置」或在上方選「目前位置附近」。'); });
+  // show the last known spot instantly (no waiting for GPS), then update to the real position
+  try {
+    const saved = JSON.parse(localStorage.getItem(POS_KEY));
+    if (saved && isFinite(saved.lat) && isFinite(saved.lng)) { $('#region').value = 'near'; fitNear(saved); savedShown = true; }
+  } catch {}
+  goNear(true).then(ok => { if (!ok) toast(lastPos || savedShown ? '無法更新目前位置，先顯示上次的位置。'
+    : '無法取得目前位置，先顯示全台灣。允許定位後按「📍 我的位置」或在上方選「目前位置附近」。'); });
 })();
 </script>
 </body>
