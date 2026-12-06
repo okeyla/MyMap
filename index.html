@@ -145,6 +145,9 @@
       border-top: 1px solid var(--line); z-index: 1; }
     .form-actions button { flex: 1; min-height: 46px; font-size: 16px; }
     .cform .form-actions { margin: 0 -12px; }
+    /* toasts at the top on phones so they never cover the bottom buttons */
+    #toasts { top: 56px; bottom: auto; left: 8px; right: 8px; }
+    .toast { max-width: none; }
     .pform { grid-template-columns: 1fr 1fr; }
     .pform .s3 { grid-column: 1 / -1; }
     .pform .search-results { grid-template-columns: 1fr; }
@@ -161,6 +164,7 @@
     <h1>🍜 我的吃喝玩樂地圖</h1>
     <button class="primary" id="btnAdd" title="新增地點">＋<span class="lbl"> 新增地點</span><span class="lbl-m"> 新增</span></button>
     <button id="btnLocate" title="移到我的位置">📍<span class="lbl"> 我的位置</span></button>
+    <button id="btnSync" title="雲端同步"><span id="syncIcon">☁️</span><span class="lbl"> 同步</span></button>
     <button id="btnExport" title="匯出備份">⬇<span class="lbl"> 匯出</span></button>
     <button id="btnImport" title="匯入備份">⬆<span class="lbl"> 匯入</span></button>
     <input type="file" id="fileImport" accept="application/json,.json" hidden>
@@ -193,6 +197,26 @@
 
 <div class="picking-bar" id="pickBar"><span id="pickText">在地圖上點一下選位置</span><button id="pickCancel">取消</button></div>
 <div id="toasts"></div>
+
+<!-- cloud sync -->
+<div class="overlay" id="dlgSync">
+  <div class="dialog">
+    <h2>☁️ 雲端同步<button class="x" data-close>✕</button></h2>
+    <div id="syncOut">
+      <p class="hint" style="margin-top:0">用「同步碼」讓手機和電腦共用同一份地圖，不需要帳號密碼。沒網路時照常可用，連上後自動同步。</p>
+      <div class="form-actions" style="position:static;margin:0;padding:0;border:0"><button class="primary" id="sNew">產生同步碼（第一台裝置用）</button></div>
+      <p class="hint">其他裝置：用相機掃第一台裝置上的 QR code 就會自動連結；或在這裡貼上同步連結：</p>
+      <div class="row"><input id="sCode" placeholder="貼上同步連結"><button class="shrink" id="sJoin">連結</button></div>
+      <div class="hint" id="sMsg"></div>
+    </div>
+    <div id="syncIn" hidden>
+      <p class="hint" id="sStatus" style="margin-top:0"></p>
+      <div id="sQr" style="width:200px;margin:0 auto"></div>
+      <p class="hint">用其他裝置的相機掃這個 QR code，就會連到同一份地圖。<br><b>這個 QR code／連結就是你地圖的鑰匙，不要給別人，也不要截圖公開。</b></p>
+      <div class="form-actions"><button id="sUnlink">取消連結</button><button id="sCopy">複製連結</button><button class="primary" id="sNow">立即同步</button></div>
+    </div>
+  </div>
+</div>
 
 <!-- place form -->
 <div class="overlay" id="dlgForm">
@@ -274,7 +298,7 @@
     try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.places)) return d; } catch {}
     return { version: 1, places: [] };
   }
-  function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+  function save() { localStorage.setItem(KEY, JSON.stringify(db)); scheduleSync(); }
   const byId = id => db.places.find(p => p.id === id);
 
   // ---------- helpers ----------
@@ -815,7 +839,7 @@
     $('#dEdit').onclick = () => { hide('#dlgDetail'); openForm(p.id); };
     $('#dDel').onclick = () => {
       if (!confirm(`確定刪除「${p.name}」和它的 ${(p.comments || []).length} 則 comment？此動作無法復原。`)) return;
-      db.places = db.places.filter(x => x.id !== p.id); save(); hide('#dlgDetail'); render();
+      db.places = db.places.filter(x => x.id !== p.id); markDeleted(p.id); save(); hide('#dlgDetail'); render();
     };
     const cs = [...(p.comments || [])].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const per = matchMedia('(max-width: 760px)').matches ? 2 : 3;
@@ -898,12 +922,143 @@
           else if ((p.updatedAt || 0) > (cur.updatedAt || 0)) Object.assign(cur, p);
         }
       } else if (!db.places.length || confirm(`確定用檔案取代目前全部 ${db.places.length} 個地點？目前資料會被覆蓋（建議先匯出備份）。`)) {
-        db = { version: 1, places: valid };
+        const keep = new Set(valid.map(p => p.id));
+        db.places.filter(p => !keep.has(p.id)).forEach(p => markDeleted(p.id));
+        db = { ...db, places: valid };
       } else return;
       save(); render(); toast(`匯入完成，共 ${db.places.length} 個地點`);
       if (db.places.length) map.fitBounds(db.places.map(p => [p.lat, p.lng]), { padding: [30, 30], maxZoom: 15 });
     } catch (err) { toast('匯入失敗：' + err.message); }
   };
+
+  // ---------- cloud sync: a shared "sync code" (no account, no password) ----------
+  // Local-first: everything works offline in localStorage. Devices that share the same long random
+  // sync code read/write the same set of places in Supabase. The database stores only sha256(code) and
+  // is reachable only through two functions that require the code (mymap_pull / mymap_push).
+  // Newest updatedAt wins; deletions are tombstones. The publishable key below is meant to be public.
+  const SB_URL = 'https://waedocvudiyxtlywtzqq.supabase.co';
+  const SB_KEY = 'sb_publishable_GjgHgrBDwuQQlQL6w8MBtw_f7cIsV1R';
+  const SYNC_KEY = 'myFoodMap.syncKey';
+  const KEY_RE = /^[A-Za-z0-9_-]{32,128}$/;
+  let syncKey = localStorage.getItem(SYNC_KEY) || '';
+  let syncing = false, syncAgain = false, syncTimer = null, lastSyncAt = 0, syncErr = '';
+  const syncLink = () => location.origin + location.pathname + '#sync=' + syncKey;
+  function newKey() {
+    const b = crypto.getRandomValues(new Uint8Array(32)); // 256 bits: cannot be guessed
+    return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function parseKey(text) {
+    const s = String(text || '').trim();
+    const m = s.match(/[#&]sync=([A-Za-z0-9_-]{32,128})/);
+    return m ? m[1] : KEY_RE.test(s) ? s : '';
+  }
+  async function rpc(fn, body) {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/${fn}`, {
+      method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(j?.message || 'HTTP ' + r.status);
+    return j;
+  }
+  function scheduleSync() { if (!syncKey) return; clearTimeout(syncTimer); syncTimer = setTimeout(sync, 1500); }
+  function markDeleted(id) { (db.deleted ||= {})[id] = Date.now(); }
+  function setSyncIcon() {
+    $('#syncIcon').textContent = !syncKey ? '☁️' : syncErr ? '⚠️' : syncing ? '🔄' : '✅';
+    $('#btnSync').title = !syncKey ? '雲端同步：未連結' : syncErr ? '同步失敗：' + syncErr : syncing ? '同步中…' : '已同步';
+  }
+  function updateSyncDialog() {
+    $('#syncOut').hidden = !!syncKey; $('#syncIn').hidden = !syncKey;
+    if (!syncKey) return;
+    $('#sStatus').textContent = syncErr ? '⚠️ 同步失敗：' + syncErr + '（有網路時會自動重試）'
+      : syncing ? '🔄 同步中…'
+      : lastSyncAt ? `✅ 已同步 ${db.places.length} 個地點（${new Date(lastSyncAt).toLocaleTimeString('zh-TW')}）` : '';
+  }
+  function loadScript(src) {
+    return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+  }
+  async function renderQr() {
+    const box = $('#sQr');
+    if (box.dataset.key === syncKey) return;
+    try {
+      if (!window.qrcode) await loadScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js');
+      const q = window.qrcode(0, 'M'); q.addData(syncLink()); q.make();
+      box.innerHTML = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+      box.dataset.key = syncKey;
+    } catch { box.textContent = 'QR code 載入失敗，請改用「複製同步連結」。'; }
+  }
+  async function sync() {
+    if (!syncKey) return;
+    if (syncing) { syncAgain = true; return; }
+    syncing = true; syncErr = ''; setSyncIcon(); updateSyncDialog();
+    try {
+      const rows = await rpc('mymap_pull', { p_key: syncKey });
+      db.deleted ||= {};
+      let changed = false;
+      for (const p of db.places) if (!p.updatedAt) { p.updatedAt = p.createdAt || Date.now(); changed = true; }
+      const remote = new Map(rows.map(r => [r.id, r]));
+      const ids = new Set([...remote.keys(), ...db.places.map(p => p.id), ...Object.keys(db.deleted)]);
+      const push = [];
+      for (const id of ids) {
+        const r = remote.get(id), p = byId(id), tomb = db.deleted[id];
+        const lts = p ? p.updatedAt : (tomb || 0), rts = r ? Number(r.updated_at) : 0;
+        if (rts > lts) {                        // cloud is newer
+          if (r.deleted || !r.data) {
+            if (p) db.places = db.places.filter(x => x.id !== id);
+            db.deleted[id] = rts;
+          } else if (p) { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, r.data); delete db.deleted[id]; }
+          else { db.places.push(r.data); delete db.deleted[id]; }
+          changed = true;
+        } else if (lts > rts) {                 // this device is newer
+          push.push(p ? { id, data: p, deleted: false, updated_at: lts } : { id, data: null, deleted: true, updated_at: lts });
+        }
+      }
+      for (let i = 0; i < push.length; i += 500) await rpc('mymap_push', { p_key: syncKey, p_rows: push.slice(i, i + 500) });
+      localStorage.setItem(KEY, JSON.stringify(db));   // not save(): that would schedule another sync
+      if (changed) { render(); if ($('#dlgDetail').classList.contains('show')) renderDetail(); }
+      lastSyncAt = Date.now();
+    } catch (e) {
+      syncErr = e.message || String(e);
+    } finally {
+      syncing = false; setSyncIcon(); updateSyncDialog();
+      if (syncAgain) { syncAgain = false; sync(); }
+    }
+  }
+  function linkTo(key) {
+    syncKey = key; localStorage.setItem(SYNC_KEY, key); lastSyncAt = 0;
+    $('#sQr').dataset.key = '';
+    setSyncIcon(); updateSyncDialog(); renderQr(); sync();
+  }
+  $('#sNew').onclick = () => { linkTo(newKey()); toast('已產生同步碼，這台裝置的地點會上傳到雲端。'); };
+  $('#sJoin').onclick = () => {
+    const k = parseKey($('#sCode').value);
+    if (!k) { $('#sMsg').textContent = '看不懂這個同步碼，請貼上完整的同步連結。'; return; }
+    $('#sCode').value = ''; $('#sMsg').textContent = '';
+    linkTo(k); toast('已連結，正在合併兩邊的地點…');
+  };
+  $('#sCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(syncLink()); toast('已複製同步連結。請用 LINE 傳給「自己」，不要傳給別人。'); }
+    catch { prompt('複製這個同步連結：', syncLink()); }
+  };
+  $('#sUnlink').onclick = () => {
+    if (!confirm('取消連結後，這台裝置不再同步（地點仍保留在這台）。\n之後要重新連結，需要從其他裝置掃 QR code。確定？')) return;
+    syncKey = ''; localStorage.removeItem(SYNC_KEY); syncErr = ''; $('#sQr').innerHTML = ''; $('#sQr').dataset.key = '';
+    setSyncIcon(); updateSyncDialog();
+  };
+  $('#sNow').onclick = () => sync();
+  $('#btnSync').onclick = () => { $('#sMsg').textContent = ''; updateSyncDialog(); if (syncKey) renderQr(); show('#dlgSync'); };
+
+  // opened from a scanned QR code / shared link: #sync=<code>
+  (() => {
+    const k = parseKey(location.hash);
+    if (!k) return;
+    history.replaceState(null, '', location.pathname + location.search);   // keep the code out of the address bar
+    if (k === syncKey) return;
+    if (syncKey && !confirm('這台裝置已經連結了另一個同步碼。\n要改連到這個新的同步碼嗎？（這台的地點會合併過去）')) return;
+    linkTo(k); toast('已連結同步碼，正在合併兩邊的地點…');
+  })();
+  setSyncIcon();
+  if (syncKey) sync();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+  setInterval(sync, 60000);
 
   // ---------- start: current location, 3 km around it fills the map ----------
   render();
