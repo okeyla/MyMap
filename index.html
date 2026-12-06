@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>我的吃喝玩樂地圖</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -26,6 +26,7 @@
   #app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
   header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0 auto 0 0; }
+  .lbl-m { display: none; }
   main { display: grid; grid-template-columns: 360px 1fr; min-height: 0; }
   aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
   #map { min-height: 0; }
@@ -67,7 +68,7 @@
   .pform { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 10px; align-items: end; }
   .pform label { font-size: 12px; color: var(--muted); display: grid; gap: 2px; min-width: 0; }
   .pform input, .pform select, .pform textarea { padding: 5px 8px; }
-  .pform textarea { min-height: 0; height: 34px; resize: none; }
+  .pform textarea { min-height: 0; height: 34px; resize: none; overflow: hidden; white-space: nowrap; }
   .pform > button { padding: 6px 4px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pform .s2 { grid-column: span 2; } .pform .s3 { grid-column: span 3; } .pform .s4 { grid-column: 1 / -1; }
   .pform .status:empty, .pform .search-results:empty { display: none; }
@@ -123,7 +124,23 @@
     main { grid-template-columns: 1fr; grid-template-rows: 50vh 1fr; }
     #map { order: 1; }
     aside { order: 2; border-right: 0; border-top: 1px solid var(--line); }
-    header h1 { font-size: 16px; width: 100%; }
+    /* header: one row — title shrinks, secondary buttons become icon-only */
+    header { flex-wrap: nowrap; gap: 6px; padding: 6px 8px; }
+    header h1 { font-size: 16px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    header button { flex: 0 0 auto; min-width: 40px; min-height: 38px; padding: 6px 9px; }
+    header .lbl { display: none; }
+    header .lbl-m { display: inline; }
+    /* dialogs: bottom sheet, 16px inputs (stops iOS zoom-on-focus), sticky big action buttons */
+    .overlay { padding: 0; align-items: flex-end; }
+    .dialog, .dialog.wide { width: 100%; max-height: 100dvh; border-radius: 14px 14px 0 0; padding: 12px 12px 0; }
+    .dialog input, .dialog select, .dialog textarea { font-size: 16px; }
+    .pform > button { min-height: 40px; }
+    .pform label .hint { display: none; }
+    .pform .m1 { grid-column: span 1; }
+    .form-actions { position: sticky; bottom: 0; background: var(--panel); margin: 4px -12px 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+      border-top: 1px solid var(--line); z-index: 1; }
+    .form-actions button { flex: 1; min-height: 46px; font-size: 16px; }
+    .cform .form-actions { margin: 0 -12px; }
     .pform { grid-template-columns: 1fr 1fr; }
     .pform .s3 { grid-column: 1 / -1; }
     .pform .search-results { grid-template-columns: 1fr; }
@@ -138,10 +155,10 @@
 <div id="app">
   <header>
     <h1>🍜 我的吃喝玩樂地圖</h1>
-    <button class="primary" id="btnAdd">＋ 新增地點</button>
-    <button id="btnLocate" title="移到我的位置">📍 我的位置</button>
-    <button id="btnExport">⬇ 匯出</button>
-    <button id="btnImport">⬆ 匯入</button>
+    <button class="primary" id="btnAdd" title="新增地點">＋<span class="lbl"> 新增地點</span><span class="lbl-m"> 新增</span></button>
+    <button id="btnLocate" title="移到我的位置">📍<span class="lbl"> 我的位置</span></button>
+    <button id="btnExport" title="匯出備份">⬇<span class="lbl"> 匯出</span></button>
+    <button id="btnImport" title="匯入備份">⬆<span class="lbl"> 匯入</span></button>
     <input type="file" id="fileImport" accept="application/json,.json" hidden>
   </header>
   <main>
@@ -187,7 +204,7 @@
       <label>狀態<select id="pStatus"><option value="wish">⭐ 想去</option><option value="visited">✅ 去過</option></select></label>
       <label class="s3">地址<input id="pAddr"></label>
       <label>電話<input id="pPhone"></label>
-      <label class="s2">營業時間<input id="pHours" placeholder="例如：11:00–20:00，週一休"></label>
+      <label class="s2 m1">營業時間<input id="pHours" placeholder="例如：11:00–20:00，週一休"></label>
       <label class="s2">網站／粉專<input id="pUrl" placeholder="https://"></label>
       <label class="s2">標籤（逗號分隔）<input id="pTags" placeholder="牛肉麵, 宵夜, 要排隊"></label>
       <label>緯度<input id="pLat" type="number" step="any"></label>
