@@ -146,13 +146,9 @@
   </header>
   <main>
     <aside>
-      <div class="tabs">
-        <button data-tab="all" class="active">全部地點</button>
-        <button data-tab="near">附近（方圓 N 公里）</button>
-      </div>
-
-      <div class="controls" id="ctlAll">
-        <input id="q" placeholder="搜尋名稱、地址、標籤、comment…">
+      <div class="controls">
+        <select id="region" title="移動地圖到…"></select>
+        <input id="q" placeholder="搜尋名稱、地址、標籤、comment…（搜尋全部地點）">
         <div class="row">
           <select id="fCat"></select>
           <select id="fStatus">
@@ -161,37 +157,11 @@
             <option value="wish">⭐ 想去</option>
           </select>
         </div>
-      </div>
-
-      <div class="controls" id="ctlNear" hidden>
-        <div class="row">
-          <label class="shrink" for="radius">半徑</label>
-          <input id="radius" type="number" min="0.1" step="0.1" value="2">
-          <span class="shrink">公里</span>
-        </div>
-        <div class="row">
-          <button id="cGps">📍 我的位置</button>
-          <button id="cMap">🎯 地圖中心</button>
-          <button id="cPick">👆 點地圖選</button>
-        </div>
-        <div class="row">
-          <input id="areaQ" placeholder="或搜尋區域，例如：台南 赤崁樓">
-          <button class="shrink" id="areaGo">搜尋</button>
-        </div>
-        <div class="search-results" id="areaResults"></div>
-        <div class="row">
-          <select id="nStatus">
-            <option value="">去過＋想去</option>
-            <option value="visited">只看去過（回顧）</option>
-            <option value="wish">只看想去（提示）</option>
-          </select>
-          <select id="nCat"></select>
-        </div>
         <label class="row hint" style="cursor:pointer">
           <input type="checkbox" id="watch" class="shrink" style="width:auto">
-          <span>追蹤 GPS：移動時自動更新，靠近地點時跳出提示</span>
+          <span>追蹤 GPS：地圖跟著我移動，3 公里內有地點時跳出提示</span>
         </label>
-        <div class="hint" id="nearInfo">請選擇中心點。</div>
+        <div class="hint" id="listInfo"></div>
       </div>
 
       <div id="list"></div>
@@ -448,13 +418,14 @@
   }
 
   // ---------- map ----------
-  const map = L.map('map', { zoomControl: true }).setView([23.7, 120.95], 8);
+  // zoomSnap 0.25 so "3 km around me" / a county fills the map snugly instead of jumping a whole zoom level
+  const map = L.map('map', { zoomControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView([23.7, 120.95], 8);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
   }).addTo(map);
   const layer = L.layerGroup().addTo(map);
   const markers = {};
-  let meMarker = null, circle = null, centerMarker = null;
+  let meMarker = null;
 
   function iconFor(p) {
     return L.divIcon({
@@ -536,12 +507,50 @@
   }
 
   // ---------- list / filters ----------
-  let tab = 'all';
-  let center = null, centerSrc = null; // centerSrc: 'gps' | 'map' | 'pick' | 'search'
-  for (const sel of ['#fCat', '#nCat', '#pCat']) {
+  const NEAR_KM = 3;
+  // [name, south, west, north, east] — approximate county bounds (main land area, small outlying islets left out)
+  const REGIONS = [
+    ['北部', [['臺北市', 24.96, 121.45, 25.21, 121.67], ['新北市', 24.67, 121.28, 25.30, 122.01], ['基隆市', 25.05, 121.62, 25.20, 121.80],
+      ['桃園市', 24.59, 120.97, 25.13, 121.47], ['新竹市', 24.73, 120.88, 24.86, 121.03], ['新竹縣', 24.43, 120.90, 24.95, 121.42],
+      ['宜蘭縣', 24.31, 121.31, 24.99, 121.98]]],
+    ['中部', [['苗栗縣', 24.27, 120.62, 24.75, 121.27], ['臺中市', 24.00, 120.46, 24.45, 121.46], ['彰化縣', 23.78, 120.23, 24.21, 120.69],
+      ['南投縣', 23.44, 120.62, 24.26, 121.35], ['雲林縣', 23.50, 120.13, 23.84, 120.73]]],
+    ['南部', [['嘉義市', 23.44, 120.39, 23.52, 120.50], ['嘉義縣', 23.23, 120.10, 23.66, 120.90], ['臺南市', 22.88, 120.03, 23.42, 120.66],
+      ['高雄市', 22.47, 120.17, 23.47, 121.05], ['屏東縣', 21.89, 120.42, 22.88, 120.91]]],
+    ['東部', [['花蓮縣', 23.09, 120.98, 24.37, 121.75], ['臺東縣', 22.24, 120.73, 23.45, 121.56]]],
+    ['離島', [['澎湖縣', 23.19, 119.31, 23.80, 119.73], ['金門縣', 24.38, 118.20, 24.53, 118.48], ['連江縣', 25.93, 119.90, 26.30, 120.52]]],
+  ];
+  const TAIWAN = [21.88, 120.0, 25.32, 122.0];
+  const regionBox = {};
+  $('#region').innerHTML = `<option value="near">📍 目前位置附近（${NEAR_KM} 公里）</option><option value="tw">🗺️ 全台灣</option>` +
+    REGIONS.map(([g, cs]) => `<optgroup label="${g}">` + cs.map(([n, ...b]) => { regionBox[n] = b; return `<option value="${n}">${n}</option>`; }).join('') + '</optgroup>').join('');
+  for (const sel of ['#fCat', '#pCat']) {
     $(sel).innerHTML = (sel === '#pCat' ? '' : '<option value="">全部類別</option>') +
       CATS.map(c => `<option value="${c[0]}">${c[1]} ${c[2]}</option>`).join('');
   }
+  const fitBox = b => map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [10, 10] });
+
+  let lastPos = null;
+  async function goNear(quiet) {
+    $('#region').value = 'near';
+    try {
+      const pos = await getPos();
+      lastPos = pos; showMe(pos);
+      map.fitBounds(L.latLng(pos.lat, pos.lng).toBounds(NEAR_KM * 2000)); // 3 km each way fills the map
+      notifyNearby();
+      return true;
+    } catch (e) {
+      if (!quiet) toast(e.message + '。改顯示全台灣。');
+      $('#region').value = 'tw'; fitBox(TAIWAN);
+      return false;
+    }
+  }
+  $('#region').onchange = () => {
+    const v = $('#region').value;
+    if (v === 'near') goNear();
+    else fitBox(v === 'tw' ? TAIWAN : regionBox[v]);
+  };
+  $('#btnLocate').onclick = () => goNear();
 
   function matchesQuery(p, q) {
     if (!q) return true;
@@ -549,21 +558,8 @@
     return q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
   }
   function visiblePlaces() {
-    if (tab === 'all') {
-      const q = $('#q').value.trim(), c = $('#fCat').value, s = $('#fStatus').value;
-      return db.places.filter(p => (!c || p.cat === c) && (!s || p.status === s) && matchesQuery(p, q));
-    }
-    return nearPlaces().map(x => x.p);
-  }
-  function radiusKm() { return Math.max(0.1, parseFloat($('#radius').value) || 1); }
-  function nearPlaces() {
-    if (!center) return [];
-    const r = radiusKm(), s = $('#nStatus').value, c = $('#nCat').value;
-    return db.places
-      .filter(p => (!s || p.status === s) && (!c || p.cat === c))
-      .map(p => ({ p, d: km(center, p) }))
-      .filter(x => x.d <= r)
-      .sort((a, b) => a.d - b.d);
+    const q = $('#q').value.trim(), c = $('#fCat').value, s = $('#fStatus').value;
+    return db.places.filter(p => (!c || p.cat === c) && (!s || p.status === s) && matchesQuery(p, q));
   }
 
   function itemHtml(p, d) {
@@ -579,129 +575,70 @@
     </div>`;
   }
 
-  function render() {
-    drawMarkers();
-    const list = $('#list');
-    if (tab === 'all') {
-      const ps = visiblePlaces().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      list.innerHTML = ps.length ? ps.map(p => itemHtml(p)).join('')
-        : `<div class="empty">${db.places.length ? '沒有符合條件的地點。' : '還沒有任何地點。<br>點「＋ 新增地點」、在地圖上點一下，<br>或貼上 Google 地圖網址開始記錄。'}</div>`;
-    } else {
-      drawCircle();
-      const ns = nearPlaces();
-      const v = ns.filter(x => x.p.status === 'visited').length, w = ns.length - v;
-      $('#nearInfo').textContent = center
-        ? `中心：${centerLabel()}，方圓 ${radiusKm()} 公里內有 ${ns.length} 個地點（去過 ${v}、想去 ${w}）。`
-        : '請選擇中心點：我的位置、地圖中心、點地圖或搜尋區域。';
-      list.innerHTML = ns.length ? ns.map(x => itemHtml(x.p, x.d)).join('')
-        : `<div class="empty">${center ? '這個範圍內沒有記錄的地點，試試把半徑加大。' : ''}</div>`;
+  // list = places inside the current map view (or every match while searching), nearest first
+  function renderList() {
+    const list = $('#list'), q = $('#q').value.trim();
+    if (!db.places.length) {
+      $('#listInfo').textContent = '';
+      list.innerHTML = '<div class="empty">還沒有任何地點。<br>點「＋ 新增地點」、在地圖上點一下，<br>或貼上 Google 地圖網址開始記錄。</div>';
+      return;
     }
+    const bounds = map.getBounds(), from = lastPos || map.getCenter();
+    let ps = visiblePlaces();
+    if (!q) ps = ps.filter(p => bounds.contains([p.lat, p.lng]));
+    const rows = ps.map(p => ({ p, d: km(from, p) })).sort((a, b) => a.d - b.d);
+    const v = rows.filter(x => x.p.status === 'visited').length;
+    $('#listInfo').textContent = (q ? `搜尋結果（全部範圍）：` : '地圖範圍內：') + `${rows.length} 個地點（去過 ${v}、想去 ${rows.length - v}）` +
+      (lastPos ? '，依距離我遠近排列' : '，依距離地圖中心排列');
+    list.innerHTML = rows.length ? rows.map(x => itemHtml(x.p, lastPos ? x.d : null)).join('')
+      : `<div class="empty">${q ? '沒有符合搜尋的地點。' : '這個範圍內沒有地點。<br>移動或縮小地圖，或從上方選其他縣市。'}</div>`;
   }
-  function centerLabel() {
-    return { gps: '我的位置', map: '地圖中心', pick: '地圖上選的點', search: areaLabel || '搜尋的區域' }[centerSrc] || '';
-  }
+  function render() { drawMarkers(); renderList(); }
+  map.on('moveend', renderList);
+
   $('#list').addEventListener('click', e => {
     const it = e.target.closest('.item'); if (!it) return;
     const p = byId(it.dataset.id);
     map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16));
     openDetail(p.id);
   });
-  ['#q', '#fCat', '#fStatus', '#nStatus', '#nCat', '#radius'].forEach(s => $(s).addEventListener('input', render));
+  ['#q', '#fCat', '#fStatus'].forEach(s => $(s).addEventListener('input', render));
 
-  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-    tab = b.dataset.tab;
-    document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('active', x === b));
-    $('#ctlAll').hidden = tab !== 'all'; $('#ctlNear').hidden = tab !== 'near';
-    if (tab === 'all') clearCircle();
-    render();
-  });
-
-  // ---------- nearby ----------
-  let areaLabel = '';
-  function setCenter(ll, src, fit = true) {
-    center = ll; centerSrc = src;
-    document.querySelectorAll('#cGps,#cMap,#cPick').forEach(b => b.classList.remove('on'));
-    ({ gps: $('#cGps'), map: $('#cMap'), pick: $('#cPick') }[src] || {}).classList?.add('on');
-    render();
-    if (fit && circle) map.fitBounds(circle.getBounds(), { padding: [20, 20] });
-  }
-  function drawCircle() {
-    if (!center) return clearCircle();
-    if (!circle) circle = L.circle([center.lat, center.lng], { radius: radiusKm() * 1000, color: '#2f6fdf', weight: 2, fillOpacity: 0.07, interactive: false }).addTo(map);
-    else { circle.setLatLng([center.lat, center.lng]); circle.setRadius(radiusKm() * 1000); }
-    if (centerSrc !== 'gps') {
-      if (!centerMarker) centerMarker = L.circleMarker([center.lat, center.lng], { radius: 6, color: '#2f6fdf', fillOpacity: 1, interactive: false }).addTo(map);
-      else centerMarker.setLatLng([center.lat, center.lng]);
-    } else if (centerMarker) { centerMarker.remove(); centerMarker = null; }
-  }
-  function clearCircle() {
-    if (circle) { circle.remove(); circle = null; }
-    if (centerMarker) { centerMarker.remove(); centerMarker = null; }
-  }
-  $('#radius').addEventListener('change', () => circle && map.fitBounds(circle.getBounds(), { padding: [20, 20] }));
-  $('#cGps').onclick = async () => {
-    try { const pos = await getPos(); showMe(pos); setCenter(pos, 'gps'); notifyNearby(true); }
-    catch (e) { toast(e.message); }
-  };
-  $('#cMap').onclick = () => { const c = map.getCenter(); setCenter({ lat: c.lat, lng: c.lng }, 'map', true); };
-  $('#cPick').onclick = () => startPick('點地圖選擇中心點', ll => ll && setCenter(ll, 'pick'));
-  async function areaSearch() {
-    const q = $('#areaQ').value.trim(); if (!q) return;
-    const box = $('#areaResults'); box.innerHTML = '<span class="hint">搜尋中…</span>';
-    try {
-      const rs = await geocode(q);
-      box.innerHTML = rs.length ? '' : '<span class="hint">找不到，換個關鍵字試試。</span>';
-      rs.forEach(r => {
-        const b = document.createElement('button'); b.textContent = r.label;
-        b.onclick = () => { areaLabel = r.label.split(',')[0]; box.innerHTML = ''; setCenter({ lat: r.lat, lng: r.lng }, 'search'); };
-        box.appendChild(b);
-      });
-    } catch (e) { box.innerHTML = `<span class="hint">${esc(e.message)}</span>`; }
-  }
-  $('#areaGo').onclick = areaSearch;
-  $('#areaQ').addEventListener('keydown', e => e.key === 'Enter' && areaSearch());
-
-  // GPS watch + proximity reminders
-  let watchId = null; const notified = new Set(); let lastPos = null;
+  // GPS watch: map follows me (while "目前位置附近" is selected) + proximity reminders
+  let watchId = null; const notified = new Set();
   $('#watch').onchange = e => {
     if (e.target.checked) {
       if (!navigator.geolocation) { toast('此瀏覽器不支援定位'); e.target.checked = false; return; }
       if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+      goNear();
       watchId = navigator.geolocation.watchPosition(p => {
         lastPos = { lat: p.coords.latitude, lng: p.coords.longitude };
         showMe(lastPos);
-        if (tab === 'near' && centerSrc === 'gps') { center = lastPos; render(); }
+        if ($('#region').value === 'near') map.panTo([lastPos.lat, lastPos.lng]);
+        else renderList();
         notifyNearby();
       }, err => { toast('定位失敗：' + err.message); }, { enableHighAccuracy: true, maximumAge: 10000 });
-      if (tab !== 'near') document.querySelector('.tabs [data-tab="near"]').click();
-      getPos().then(pos => setCenter(pos, 'gps')).catch(err => toast(err.message));
     } else {
       if (watchId != null) navigator.geolocation.clearWatch(watchId);
       watchId = null;
     }
   };
-  function notifyNearby(silentWhenNone) {
-    const pos = lastPos || (centerSrc === 'gps' ? center : null);
-    if (!pos) return;
-    const r = radiusKm();
-    const hits = db.places.map(p => ({ p, d: km(pos, p) })).filter(x => x.d <= r && !notified.has(x.p.id)).sort((a, b) => a.d - b.d);
+  function notifyNearby() {
+    if (!lastPos) return;
+    const hits = db.places.map(p => ({ p, d: km(lastPos, p) })).filter(x => x.d <= NEAR_KM && !notified.has(x.p.id)).sort((a, b) => a.d - b.d);
     hits.forEach(x => notified.add(x.p.id));
-    if (!hits.length) { if (silentWhenNone === true) return; return; }
+    if (!hits.length) return;
     const wish = hits.filter(x => x.p.status === 'wish'), vis = hits.filter(x => x.p.status === 'visited');
     const parts = [];
     if (wish.length) parts.push(`⭐ 想去：${wish.slice(0, 3).map(x => `${x.p.name}（${fmtKm(x.d)}）`).join('、')}${wish.length > 3 ? ' 等 ' + wish.length + ' 家' : ''}`);
     if (vis.length) parts.push(`✅ 去過可回訪：${vis.slice(0, 3).map(x => `${x.p.name}（${fmtKm(x.d)}）`).join('、')}${vis.length > 3 ? ' 等 ' + vis.length + ' 家' : ''}`);
-    const msg = `附近 ${r} 公里內 — ` + parts.join('；');
+    const msg = `附近 ${NEAR_KM} 公里內 — ` + parts.join('；');
     toast(msg, () => openDetail(hits[0].p.id));
     if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
       try { new Notification('我的吃喝玩樂地圖', { body: msg }); } catch {}
     }
   }
 
-  $('#btnLocate').onclick = async () => {
-    try { const pos = await getPos(); showMe(pos); map.setView([pos.lat, pos.lng], 15); }
-    catch (e) { toast(e.message); }
-  };
 
   // ---------- place form ----------
   let editingId = null;
@@ -915,9 +852,9 @@
     } catch (err) { toast('匯入失敗：' + err.message); }
   };
 
-  // ---------- start ----------
+  // ---------- start: current location, 3 km around it fills the map ----------
   render();
-  if (db.places.length) map.fitBounds(db.places.map(p => [p.lat, p.lng]), { padding: [30, 30], maxZoom: 15 });
+  goNear(true).then(ok => { if (!ok) toast('無法取得目前位置，先顯示全台灣。允許定位後按「📍 我的位置」或在上方選「目前位置附近」。'); });
 })();
 </script>
 </body>
